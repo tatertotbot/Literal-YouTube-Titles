@@ -1,0 +1,18 @@
+{
+  "manifest_version": 3,
+  "name": "Literal YouTube Titles",
+  "version": "1.0.0",
+  "description": "Rewrite individual YouTube feed titles on demand using the video's captions.",
+  "minimum_chrome_version": "120",
+  "permissions": ["storage"],
+  "host_permissions": ["https://www.youtube.com/*", "https://api.openai.com/*"],
+  "background": { "service_worker": "background.js", "type": "module" },
+  "action": { "default_title": "Literal YouTube Titles settings" },
+  "options_ui": { "page": "options.html", "open_in_tab": true },
+  "content_scripts": [{
+    "matches": ["https://www.youtube.com/*"],
+    "css": ["styles.css"],
+    "js": ["content.js"],
+    "run_at": "document_start"
+  }]
+}

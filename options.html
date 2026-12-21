@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Literal YouTube Titles settings</title>
+  <link rel="stylesheet" href="options.css">
+  <script src="options.js" defer></script>
+</head>
+<body>
+  <main>
+    <h1>Literal YouTube Titles</h1>
+    <form id="settings">
+      <fieldset id="controls" disabled>
+        <label class="toggle"><input id="enabled" type="checkbox"><span>Show rewrite buttons on YouTube</span></label>
+        <label for="api-key">OpenAI API key</label>
+        <input id="api-key" type="password" autocomplete="off" spellcheck="false" maxlength="512"
+          aria-describedby="key-help">
+        <p id="key-help">The key stays in this Chrome profile. When you click Rewrite title for a video without a cached result, OpenAI receives its title and a caption excerpt or video metadata. Your API usage is billed by OpenAI.</p>
+        <div class="buttons">
+          <button class="primary" type="submit">Save settings</button>
+          <button id="clear-cache" type="button">Clear title cache</button>
+        </div>
+      </fieldset>
+    </form>
+    <p id="status" role="status" aria-live="polite"></p>
+  </main>
+</body>
+</html>
