@@ -10,17 +10,20 @@ const TRANSCRIPT_MS = 5_500;
 const LLM_MS = 6_500;
 const CACHE_KEY = "titleCacheV1";
 const CACHE_LIMIT = 1500;
-const CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+const DEFAULT_CACHE_DAYS = 30;
+const MAX_CACHE_DAYS = 3650;
 const VIDEO_ID = /^[\w-]{11}$/;
 const OPTIONS_URL = chrome.runtime.getURL("options.html");
 const storage = chrome.storage.local;
 
 const initialized = (async () => {
   await storage.setAccessLevel({ accessLevel: "TRUSTED_CONTEXTS" });
-  const stored = await storage.get(["apiKey", "enabled", CACHE_KEY]);
+  const stored = await storage.get(["apiKey", "enabled", "cacheDays", CACHE_KEY]);
   return {
     apiKey: stored.apiKey ?? "",
     enabled: stored.enabled !== false,
+    cacheDays: validCacheDays(stored.cacheDays) ? stored.cacheDays : DEFAULT_CACHE_DAYS,
     cache: stored[CACHE_KEY] ?? {}
   };
 })();
@@ -53,18 +56,47 @@ function invalidateJobs() {
   for (const job of jobs.values()) finish(job);
 }
 
+function validCacheDays(days) {
+  return Number.isInteger(days) && days >= 1 && days <= MAX_CACHE_DAYS;
+}
+
+function savedAt(entry) {
+  return entry?.savedAt ?? (entry?.expires - DEFAULT_CACHE_DAYS * DAY_MS);
+}
+
+function isFresh(entry, days, now) {
+  const time = savedAt(entry);
+  return Number.isFinite(time) && time + days * DAY_MS > now;
+}
+
+function validTitleRequest(item) {
+  return typeof item?.id === "string" && VIDEO_ID.test(item.id) &&
+    typeof item.originalTitle === "string" && item.originalTitle.trim() && item.originalTitle.length <= 500;
+}
+
+function cachedResult(state, item, now) {
+  const entry = state.cache[item.id];
+  if (entry?.originalTitle !== item.originalTitle || !isFresh(entry, state.cacheDays, now)) return undefined;
+  if (entry.title === null || isValidRewrite(entry.title)) return entry.title;
+  return undefined;
+}
+
+function freshCache(cache, days, now) {
+  return Object.fromEntries(Object.entries(cache).filter(([, entry]) => isFresh(entry, days, now)));
+}
+
 async function cacheResults(state, signal, batch, results) {
   if (!results.size) return;
   await serializeWrite(async () => {
     if (signal.aborted) return;
     const now = Date.now();
-    const cache = Object.fromEntries(Object.entries(state.cache).filter(([, entry]) => entry.expires > now));
+    const cache = freshCache(state.cache, state.cacheDays, now);
     for (const { id, originalTitle } of batch) {
-      if (results.has(id)) cache[id] = { originalTitle, title: results.get(id), expires: now + CACHE_TTL_MS };
+      if (results.has(id)) cache[id] = { originalTitle, title: results.get(id), savedAt: now };
     }
     const ids = Object.keys(cache);
     if (ids.length > CACHE_LIMIT) {
-      ids.sort((a, b) => cache[a].expires - cache[b].expires);
+      ids.sort((a, b) => savedAt(cache[a]) - savedAt(cache[b]));
       for (const id of ids.slice(0, ids.length - CACHE_LIMIT)) delete cache[id];
     }
     await storage.set({ [CACHE_KEY]: cache });
@@ -91,8 +123,9 @@ async function processBatch(batch, signal) {
     if (usable.length && !signal.aborted) {
       const latestDeadline = Math.max(...batch.map(job => job.deadline));
       const timeout = AbortSignal.timeout(Math.min(LLM_MS, latestDeadline - now));
-      results = await rewriteBatch(usable, apiKey, AbortSignal.any([signal, timeout]));
-      await cacheResults(state, signal, batch, results).catch(() => {});
+      const rewritten = await rewriteBatch(usable, apiKey, AbortSignal.any([signal, timeout]));
+      await cacheResults(state, signal, batch, rewritten);
+      results = rewritten;
     }
   } catch {
     // The feed keeps the original title on network, quota, or model errors.
@@ -124,15 +157,12 @@ function scheduleBatch() {
 
 async function requestTitle(message) {
   const { id, originalTitle } = message;
-  if (typeof id !== "string" || !VIDEO_ID.test(id) ||
-      typeof originalTitle !== "string" || !originalTitle.trim() || originalTitle.length > 500) return null;
+  if (!validTitleRequest(message)) return null;
   const state = await initialized;
   if (!state.enabled || !state.apiKey) return null;
 
-  const cached = state.cache[id];
-  if (cached?.originalTitle === originalTitle && cached.expires > Date.now()) {
-    return isValidRewrite(cached.title) ? cached.title : null;
-  }
+  const cached = cachedResult(state, message, Date.now());
+  if (cached !== undefined) return cached;
   const existing = jobs.get(id);
   if (existing) return existing.originalTitle === originalTitle ? existing.promise : null;
   if (jobs.size >= MAX_JOBS) return null;
@@ -157,21 +187,38 @@ async function handleMessage(message, fromOptions) {
       return { active: state.enabled && Boolean(state.apiKey) };
     case "rewrite":
       return { title: await requestTitle(message) };
+    case "cached-titles": {
+      if (!state.enabled || !state.apiKey || !Array.isArray(message.items) || message.items.length > 64) return {};
+      const now = Date.now();
+      return {
+        titles: message.items.map(item => validTitleRequest(item) ? cachedResult(state, item, now) ?? null : null)
+      };
+    }
     case "options-settings":
-      return fromOptions ? { enabled: state.enabled, apiKey: state.apiKey } : {};
-    case "save-settings":
-      if (!fromOptions || typeof message.enabled !== "boolean" ||
-          typeof message.apiKey !== "string" || message.apiKey.length > 512) return {};
+      return fromOptions ? { enabled: state.enabled, apiKey: state.apiKey, cacheDays: state.cacheDays } : {};
+    case "set-enabled":
+    case "save-settings": {
+      const changingSwitch = message.type === "set-enabled";
+      if (!fromOptions || (changingSwitch
+        ? typeof message.enabled !== "boolean"
+        : typeof message.apiKey !== "string" || message.apiKey.length > 512 || !validCacheDays(message.cacheDays))) return {};
       await serializeWrite(async () => {
-        const { enabled } = message;
-        const apiKey = message.apiKey.trim();
-        if (state.enabled === enabled && state.apiKey === apiKey) return;
-        await storage.set({ enabled, apiKey });
-        Object.assign(state, { enabled, apiKey });
-        invalidateJobs();
+        const enabled = changingSwitch ? message.enabled : state.enabled;
+        const apiKey = changingSwitch ? state.apiKey : message.apiKey.trim();
+        const cacheDays = changingSwitch ? state.cacheDays : message.cacheDays;
+        const accessChanged = state.enabled !== enabled || state.apiKey !== apiKey;
+        const durationChanged = state.cacheDays !== cacheDays;
+        if (!accessChanged && !durationChanged) return;
+        const cache = durationChanged
+          ? freshCache(state.cache, Math.min(state.cacheDays, cacheDays), Date.now())
+          : state.cache;
+        await storage.set({ enabled, apiKey, cacheDays, ...(durationChanged && { [CACHE_KEY]: cache }) });
+        Object.assign(state, { enabled, apiKey, cacheDays, cache });
+        if (accessChanged) invalidateJobs();
       });
       await refreshFeeds().catch(() => {});
-      return { ok: true };
+      return { ok: true, active: state.enabled && Boolean(state.apiKey) };
+    }
     case "clear-cache":
       if (!fromOptions) return {};
       await serializeWrite(async () => {
@@ -193,5 +240,3 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
   handleMessage(message, fromOptions).then(respond, () => respond({}));
   return true;
 });
-
-chrome.action.onClicked.addListener(() => chrome.runtime.openOptionsPage().catch(() => {}));

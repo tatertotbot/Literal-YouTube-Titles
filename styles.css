@@ -3,7 +3,6 @@ button.literal-yt-rewrite {
   --literal-muted: var(--yt-spec-text-secondary, #606060);
   --literal-surface: var(--yt-spec-badge-chip-background, #f2f2f2);
   --literal-hover: var(--yt-spec-button-chip-background-hover, #e5e5e5);
-  --literal-border: var(--yt-spec-10-percent-layer, #d9d9d9);
 
   box-sizing: border-box;
   display: block;
@@ -11,9 +10,9 @@ button.literal-yt-rewrite {
   inline-size: max-content;
   max-inline-size: 100%;
   min-block-size: 28px;
-  margin-block: 4px 2px;
+  margin-block: 6px 2px;
   padding: 4px 12px;
-  border: 1px solid var(--literal-border);
+  border: 1px solid transparent;
   border-radius: 999px;
   background: var(--literal-surface);
   color: var(--literal-text);
@@ -27,7 +26,6 @@ html[dark]:not([dark="false"]) button.literal-yt-rewrite {
   --literal-muted: var(--yt-spec-text-secondary, #b3b3b3);
   --literal-surface: var(--yt-spec-badge-chip-background, #272727);
   --literal-hover: var(--yt-spec-button-chip-background-hover, #3f3f3f);
-  --literal-border: var(--yt-spec-10-percent-layer, #444);
 }
 
 button.literal-yt-rewrite:hover:not([aria-disabled="true"]) {

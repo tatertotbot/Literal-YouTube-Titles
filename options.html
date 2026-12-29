@@ -13,18 +13,29 @@
     <h1>Literal YouTube Titles</h1>
     <form id="settings">
       <fieldset id="controls" disabled>
-        <label class="toggle"><input id="enabled" type="checkbox"><span>Show rewrite buttons on YouTube</span></label>
+        <div class="toggle-group">
+          <label class="toggle">
+            <span>Show rewrite buttons on YouTube</span>
+            <input id="enabled" type="checkbox" role="switch">
+          </label>
+          <p id="toggle-hint" hidden>Save an API key to show rewrite buttons.</p>
+        </div>
         <label for="api-key">OpenAI API key</label>
         <input id="api-key" type="password" autocomplete="off" spellcheck="false" maxlength="512"
           aria-describedby="key-help">
-        <p id="key-help">The key stays in this Chrome profile. When you click Rewrite title for a video without a cached result, OpenAI receives its title and a caption excerpt or video metadata. Your API usage is billed by OpenAI.</p>
+        <p id="key-help">Your key stays in this Chrome profile. For rewrite requests, OpenAI receives the title and a caption excerpt or description and chapters. OpenAI bills your API account.</p>
+        <div class="cache-duration">
+          <label for="cache-days">Keep rewritten titles for</label>
+          <input id="cache-days" type="number" min="1" max="3650" step="1" required aria-describedby="cache-unit">
+          <span id="cache-unit">days</span>
+        </div>
         <div class="buttons">
           <button class="primary" type="submit">Save settings</button>
           <button id="clear-cache" type="button">Clear title cache</button>
         </div>
       </fieldset>
+      <p id="status" role="status" aria-live="polite"></p>
     </form>
-    <p id="status" role="status" aria-live="polite"></p>
   </main>
 </body>
 </html>
