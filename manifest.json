@@ -7,10 +7,8 @@
   "permissions": ["storage"],
   "host_permissions": ["https://www.youtube.com/*", "https://api.openai.com/*"],
   "background": { "service_worker": "background.js", "type": "module" },
-  "action": {
-    "default_title": "Literal YouTube Titles",
-    "default_popup": "options.html"
-  },
+  "action": { "default_title": "Literal YouTube Titles settings" },
+  "options_ui": { "page": "options.html", "open_in_tab": true },
   "content_scripts": [{
     "matches": ["https://www.youtube.com/*"],
     "css": ["styles.css"],
