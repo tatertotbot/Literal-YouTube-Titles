@@ -26,7 +26,11 @@
       ].join(", "),
       links: 'a[href*="/watch?"], a[href*="/shorts/"], a[href*="/live/"]',
       anchor: "a[href]",
-      heading: "h3, h4",
+      heading: "h1, h3, h4",
+      watch: "ytd-watch-flexy",
+      watchTitle: "ytd-watch-metadata #title h1, ytd-watch-metadata h1, #info h1",
+      watchMetadata: "ytd-watch-metadata, #info",
+      metadata: ":scope > .ytLockupMetadataViewModelMetadata",
       interactive: 'a, button, [role="link"], [role="button"]'
     },
     rootMargin: "120px 0px",
@@ -34,8 +38,11 @@
   };
 
   const states = new Map();
+  const pendingCache = [];
+  let cacheScheduled = false;
   let active = false;
   let settingsRequest = 0;
+  let navigating = false;
 
   function send(message) {
     // Reloading an unpacked extension can invalidate a running content script.
@@ -45,7 +52,7 @@
   function videoId(link) {
     if (!link) return null;
     try {
-      const url = new URL(link.href, location.href);
+      const url = new URL(link.href ?? link, location.href);
       if (url.origin !== location.origin) return null;
       const id = url.pathname === "/watch"
         ? url.searchParams.get("v")
@@ -56,7 +63,19 @@
     }
   }
 
+  function readWatch(watch) {
+    if (navigating || location.pathname !== "/watch" || watch.hidden) return null;
+    const id = videoId(location.href);
+    const loadedId = watch.getAttribute("video-id");
+    if (!id || (loadedId && loadedId !== id)) return null;
+    const heading = watch.querySelector(CONFIG.selectors.watchTitle);
+    const titleNode = heading?.querySelector("yt-formatted-string") ?? heading;
+    const title = titleNode?.textContent.trim();
+    return title ? { id, title, titleNode, link: null } : null;
+  }
+
   function readTile(tile) {
+    if (tile.matches(CONFIG.selectors.watch)) return readWatch(tile);
     const { tiles, titles, links, anchor } = CONFIG.selectors;
     for (const candidate of tile.querySelectorAll(titles)) {
       if (candidate.closest(tiles) !== tile) continue;
@@ -72,13 +91,14 @@
   }
 
   function buttonPosition(state) {
-    const { heading, interactive } = CONFIG.selectors;
+    const { heading, metadata, interactive } = CONFIG.selectors;
     const titleHeading = state.titleNode.closest(heading);
     let position = state.tile.contains(titleHeading) ? titleHeading : state.titleNode;
     // A title or even a whole card can be wrapped in a link.
     for (let parent = position; parent && parent !== state.tile; parent = parent.parentElement) {
       if (parent.matches(interactive)) position = parent;
     }
+    position = position.parentElement?.querySelector(metadata) ?? position;
     return position.parentElement?.closest(interactive) ? null : position;
   }
 
@@ -99,8 +119,35 @@
         request(state);
       });
       state.button = button;
+      queueCachedTitle(state);
     }
     if (position.nextElementSibling !== state.button) position.after(state.button);
+  }
+
+  function queueCachedTitle(state) {
+    pendingCache.push(state);
+    if (cacheScheduled) return;
+    cacheScheduled = true;
+    queueMicrotask(restoreCachedTitles);
+  }
+
+  async function restoreCachedTitles() {
+    cacheScheduled = false;
+    const queued = pendingCache.splice(0);
+    for (let start = 0; start < queued.length; start += 64) {
+      const batch = queued.slice(start, start + 64).filter(state => states.get(state.tile) === state);
+      if (!batch.length) continue;
+      const items = batch.map(({ id, title }) => ({ id, originalTitle: title }));
+      const response = await send({ type: "cached-titles", items });
+      response?.titles?.forEach((title, index) => {
+        if (typeof title !== "string") return;
+        const state = batch[index];
+        reconcile(state.tile);
+        if (states.get(state.tile) === state && state.timer === undefined && !state.displayed) {
+          showRewrite(state, title);
+        }
+      });
+    }
   }
 
   function restore(state) {
@@ -139,10 +186,17 @@
     }
 
     setAttribute(state.titleNode, "title", state.title);
-    const label = state.link.getAttribute("aria-label");
+    const label = state.link?.getAttribute("aria-label");
     if (label?.startsWith(state.title)) {
       setAttribute(state.link, "aria-label", title + label.slice(state.title.length));
     }
+  }
+
+  function showRewrite(state, title) {
+    if (title === state.title) return;
+    applyTitle(state, title);
+    state.button.textContent = "Title rewritten";
+    state.button.setAttribute("aria-disabled", "true");
   }
 
   function reconcile(tile) {
@@ -166,7 +220,8 @@
 
     const state = { ...current, tile };
     states.set(tile, state);
-    nearViewport.observe(tile);
+    if (tile.matches(CONFIG.selectors.watch)) showButton(state);
+    else nearViewport.observe(tile);
   }
 
   async function request(state) {
@@ -191,11 +246,7 @@
     reconcile(state.tile);
     if (states.get(state.tile) !== state || state.timer !== timer) return;
     resetButton();
-    if (typeof title === "string" && title !== state.title) {
-      applyTitle(state, title);
-      button.textContent = "Title rewritten";
-      button.setAttribute("aria-disabled", "true");
-    }
+    if (typeof title === "string") showRewrite(state, title);
   }
 
   const nearViewport = new IntersectionObserver(entries => {
@@ -207,26 +258,34 @@
     }
   }, { rootMargin: CONFIG.rootMargin });
 
+  function scanWatch() {
+    for (const watch of document.querySelectorAll(CONFIG.selectors.watch)) reconcile(watch);
+  }
+
   function scan() {
     for (const tile of states.keys()) {
       if (!tile.isConnected) restore(states.get(tile));
     }
     for (const tile of document.querySelectorAll(CONFIG.selectors.tiles)) reconcile(tile);
+    scanWatch();
   }
 
   const mutations = new MutationObserver(records => {
     if (!active) return;
     const candidates = new Set();
     let removedNodes = false;
-    const { tiles } = CONFIG.selectors;
+    const { tiles, watch, watchMetadata } = CONFIG.selectors;
+    let watchChanged = false;
     for (const record of records) {
       const target = record.target.nodeType === Node.ELEMENT_NODE ? record.target : record.target.parentElement;
+      watchChanged ||= Boolean(target?.matches(watch) || target?.closest(watchMetadata));
       // Nested renderer changes can affect the outer tile's fallback link.
       for (let element = target?.closest(tiles); element; element = element.parentElement?.closest(tiles)) {
         candidates.add(element);
       }
       for (const node of record.addedNodes) {
         if (node.nodeType !== Node.ELEMENT_NODE) continue;
+        watchChanged ||= Boolean(node.matches(watch) || node.querySelector(watch));
         if (node.matches(tiles)) candidates.add(node);
         for (const tile of node.querySelectorAll(tiles)) candidates.add(tile);
       }
@@ -238,6 +297,7 @@
       }
     }
     for (const tile of candidates) reconcile(tile);
+    if (watchChanged) scanWatch();
   });
 
   async function syncSettings() {
@@ -252,12 +312,21 @@
     scan();
   }
 
-  mutations.observe(document, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ["href"] });
+  mutations.observe(document, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ["href", "video-id", "hidden"] });
+  document.addEventListener("yt-navigate-start", () => {
+    navigating = true;
+    if (active) scanWatch();
+  });
   document.addEventListener("yt-navigate-finish", () => {
+    navigating = false;
     if (active) scan();
   });
-  chrome.runtime.onMessage.addListener(message => {
+  chrome.runtime.onMessage.addListener((message, sender, respond) => {
     if (message?.type === "settings-changed") syncSettings();
+    if (message?.type === "popup-theme") {
+      const dark = document.documentElement.matches('html[dark]:not([dark="false"])');
+      respond({ theme: dark ? "dark" : "light" });
+    }
   });
   syncSettings();
 })();
